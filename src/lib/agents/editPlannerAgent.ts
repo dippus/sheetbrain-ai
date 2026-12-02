@@ -1,11 +1,5 @@
-import { invokeBedrockAgent } from '@/lib/aws/bedrock';
 import { SheetData } from '@/types/sheet';
-import { EditPlan, EditOp, FillSeriesOp, columnKeyToIndex, extractPreviewRows } from '@/lib/engine/editApplier';
-
-interface BedrockEditPlanPayload {
-  ops?: EditOp[];
-  summary?: string;
-}
+import { EditPlan, EditOp, FillSeriesOp, columnKeyToIndex } from '@/lib/engine/editApplier';
 
 /**
  * AGENT: The Edit Planner.
@@ -20,86 +14,6 @@ export async function planEdit(
   sheet: SheetData
 ): Promise<{ plan: EditPlan; isFallback: boolean; latencyMs: number }> {
   const startTime = Date.now();
-
-  const columnBrief = sheet.columns
-    .map(c => `${c.key}="${c.label}" (${c.type})`)
-    .join(', ');
-
-  const preview = extractPreviewRows(sheet, 5);
-  const lastRow = Object.keys(sheet.cellData).reduce((max, ref) => {
-    const m = ref.match(/^[A-Za-z]+(\d+)$/);
-    return m ? Math.max(max, Number(m[1])) : max;
-  }, 1);
-
-  const systemPrompt = `You are the Edit Planner for SheetBrain AI. You translate a user's instruction into a JSON list of cell-editing operations.
-
-You NEVER write cell values directly. You only choose which operation to use and its parameters. The application computes every value deterministically.
-
-Available operations (use ONLY these):
-1. fillSeries - write a repeating sequence into a column. Use this for dates, months, years, or incrementing numbers.
-   { "op":"fillSeries", "column":"B", "startRow":2, "count":12, "series":"date", "start":"2005-10-01", "step":"month", "format":"dd/mm/yyyy" }
-   series is "date" or "number". step for dates is one of: day, week, month, quarter, year. For numbers, "start" is the first value and "step" is the increment.
-   start MUST be an ISO date (YYYY-MM-DD) whenever series is "date".
-2. setColumnValues - write an explicit list of values down one column.
-   { "op":"setColumnValues", "column":"B", "startRow":2, "values":[1,2,3] }
-3. setCells - write specific cells by address.
-   { "op":"setCells", "cells":{"B2":"01/10/2005","C2":"yes"} }
-4. setHeader - rename a column's header.
-   { "op":"setHeader", "column":"B", "label":"Date" }
-5. addColumn - append a new column, optionally filled.
-   { "op":"addColumn", "label":"Notes", "type":"string", "values":["a","b"] }
-6. addRows - { "op":"addRows", "count":10 }
-7. deleteRows - { "op":"deleteRows", "startRow":5, "count":2 }
-
-RULES:
-- Row 1 is the header. Data starts at row 2.
-- For fillSeries, setColumnValues and setHeader, startRow MUST be 2 (the first data row under the header) unless the user explicitly names a different starting row. Do not append below the last populated row.
-- Only use column keys that exist in the sheet, unless the user explicitly asks for a new column.
-- For a request like "add 12 months of dates from 01-10-2005", emit ONE fillSeries op with count:12, series:"date", start:"2005-10-01", step:"month". Do not list the dates yourself.
-- Copy any literal date, number or list verbatim from the instruction. Never invent a date that the user did not give.
-- Never emit a value that starts with =, +, - or @. This planner cannot write formulas.
-- Prefer a single operation over many setCells.
-- Return ONLY strict JSON, no prose, no markdown:
-{ "ops":[ ... ], "summary":"one short sentence describing what changed" }`;
-
-  const userPrompt = `Instruction: "${instruction}"
-
-Sheet name: ${sheet.name}
-Current columns: ${columnBrief}
-Last populated row: ${lastRow}
-Sample data rows: ${JSON.stringify(preview)}`;
-
-  try {
-    const result = await invokeBedrockAgent<BedrockEditPlanPayload>({
-      systemPrompt,
-      userPrompt,
-      maxTokens: 900,
-      // Editing is interactive: a plan that arrives late is worse than a plan
-      // that never arrives, so this stage is held to a short budget and falls
-      // back to the rule-based planner below.
-      timeoutMs: 12000,
-    });
-
-    if (result.data && Array.isArray(result.data.ops) && result.data.ops.length > 0) {
-      const ops = result.data.ops
-        .filter(op => op && typeof op === 'object' && typeof (op as { op?: string }).op === 'string')
-        .map(op => reconcileWithInstruction(op, instruction))
-        // `__rejected` marks an op the reconciliation pass refused to sign off on.
-        .filter(op => op.op !== ('__rejected' as EditOp['op']));
-      if (ops.length > 0) {
-        return {
-          plan: { ops, summary: result.data.summary || 'Applied requested changes.' },
-          isFallback: false,
-          latencyMs: result.latencyMs || Date.now() - startTime,
-        };
-      }
-
-      // Every proposed op was refused, so fall through to the deterministic
-      // planner and let it decide whether the request is safe at all.
-    }
-  } catch (error) {
-    console.warn('[EditPlanner] Bedrock invocation note:', error);
-  }
 
   return {
     plan: planEditDeterministically(instruction, sheet),
@@ -263,7 +177,7 @@ function extractStartDate(instruction: string): string | null {
 }
 
 /**
- * Rule-based planner used when Bedrock is slow or unavailable.
+ * Rule-based planner used when model is slow or unavailable.
  * Deliberately narrow: it only claims to handle a fill-a-column-with-a-sequence
  * request, and otherwise returns no ops so the UI can report "not understood"
  * instead of guessing and damaging the sheet.
