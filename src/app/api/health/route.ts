@@ -17,7 +17,7 @@ export async function GET() {
     status: 'healthy',
     service: 'SheetBrain AI Studio API',
     // Publicly documented AWS project region — safe to expose.
-    region: process.env.BEDROCK_REGION || 'ap-southeast-2',
+    region: process.env.AWS_REGION || 'ap-southeast-2',
     timestamp: new Date().toISOString(),
   });
 }
