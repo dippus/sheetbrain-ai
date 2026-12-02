@@ -38,7 +38,7 @@ export interface CloudWatchMetricData {
   metadata?: Record<string, string | number | boolean>;
 }
 
-const REGION = process.env.BEDROCK_REGION || process.env.AWS_REGION || 'ap-southeast-2';
+const REGION = process.env.AWS_REGION || 'ap-southeast-2';
 
 /**
  * Lazy singleton CloudWatchClient for direct SDK metric publishing.
